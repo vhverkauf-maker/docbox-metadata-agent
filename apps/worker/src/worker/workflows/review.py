@@ -13,7 +13,7 @@ import mistralai.workflows.plugins.mistralai as workflows_mistralai
 from pydantic import BaseModel, ConfigDict
 
 from worker.workflows import box_io, config
-from worker.workflows.docbox import DocBoxPushPayload, push_metadata_to_docbox
+from worker.workflows.docbox import upload_to_docbox
 from worker.workflows.metadata import DocumentMetadata, format_metadata_markdown
 
 
@@ -100,13 +100,8 @@ class DocBoxReview(workflows.InteractiveWorkflow):
             )
             if workflows_mistralai.is_accepted(confirmation):
                 try:
-                    await push_metadata_to_docbox(
-                        DocBoxPushPayload(
-                            source_file_id=doc.metadata.source_file_id,
-                            source_file_name=doc.metadata.source_file_name,
-                            metadata=doc.metadata,
-                        )
-                    )
+                    content = await box_io.download_box_file(doc.document_file_id)
+                    await upload_to_docbox(content, doc.metadata.model_dump_json())
                     await file_reviewed_document(doc.document_file_id, doc.sidecar_file_id, accepted=True)
                     approved.append(doc.metadata.source_file_name)
                 except Exception:

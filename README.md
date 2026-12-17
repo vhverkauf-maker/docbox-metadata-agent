@@ -24,10 +24,16 @@ sind Workspace-Secrets, die beim Deploy als Environment-Variablen gebunden werde
   die IDs der vier Box-Ordner.
 - `EXTRACTION_MODEL` (Standard `mistral-medium-latest`), `BATCH_MAX_DOCUMENTS` (Standard 20),
   `MAX_DOCUMENT_TEXT_CHARS` (Standard 60000).
-- `DOCBOX_API_BASE_URL` (https), `DOCBOX_API_KEY`, `DOCBOX_METADATA_PATH_TEMPLATE`
-  (Standard `/api/v1/documents/{source_file_id}/metadata`) – **der Pfad und das Payload-Layout in
-  `apps/worker/src/worker/workflows/docbox.py` müssen an die DocBox-OpenAPI-Spec angepasst
-  werden**; beides ist bewusst auf dieses eine Modul beschränkt.
+- `DOCBOX_API_BASE_URL` (https, z. B. `https://{host}:8081/docbox.webapp/api`), `DOCBOX_API_KEY`,
+  optional `DOCBOX_CLOUD_ID` (nur Cloud-Instanz), `DOCBOX_TARGET_FOLDER_ID` oder
+  `DOCBOX_TARGET_FOLDER_PATH` (Zielordner in der DOCBOX für freigegebene Dokumente) sowie optional
+  `DOCBOX_TAG_MAP` (JSON, um die DOCBOX-Metafeld-Tags umzusetzen).
+- API-Vertrag: DOCBOX® REST API 8.3 ([Swagger-UI](https://wiki.docbox.eu/media/wiki/api/version-8-3.html),
+  [OpenAPI-Spec](https://wiki.docbox.eu/media/wiki/api/openapi-8-3.json)). Freigegebene Dokumente
+  werden per `POST /file-uploadV2` mit Datei, Schlüsselwörtern und Metadaten (`metadata`-Array nach
+  `tag`/`value`) archiviert; der Status läuft über `GET /check-archiving-status`. Die Auth läuft
+  über den `API-Key`-Header (Cloud zusätzlich `Cloud-ID`). Fehlgeschlagene Uploads lassen das
+  Dokument in der Freigabe, damit der Vorgang wiederholt werden kann.
 
 ## Deployment
 

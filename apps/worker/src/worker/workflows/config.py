@@ -4,7 +4,28 @@ Names are declared in ``.env.example``. Credential values arrive as workspace-se
 bindings (``BOX_ACCESS_TOKEN``, ``DOCBOX_API_KEY``); this module never logs them.
 """
 
+import json
 import os
+
+DEFAULT_TAG_MAP: dict[str, str] = {
+    "title": "Titel",
+    "issuer_sender": "Absender",
+    "document_date": "Dokumentdatum",
+    "document_type": "Dokumenttyp",
+    "summary": "Zusammenfassung",
+    "invoice_number": "Rechnungsnummer",
+    "supplier": "Lieferant",
+    "total_amount": "Betrag",
+    "currency": "Waehrung",
+    "due_date": "Faelligkeitsdatum",
+    "tax_rate_percent": "Steuersatz",
+    "contract_partner": "Vertragspartner",
+    "contract_number": "Vertragsnummer",
+    "start_date": "Vertragsbeginn",
+    "end_date": "Vertragsende",
+    "notice_period_text": "Kuendigungsfrist",
+    "contract_amount": "Vertragsbetrag",
+}
 
 
 def box_access_token() -> str:
@@ -56,9 +77,31 @@ def docbox_base_url() -> str:
     return url
 
 
-def docbox_metadata_path_template() -> str:
-    template = os.environ.get("DOCBOX_METADATA_PATH_TEMPLATE", "").strip()
-    return template or "/api/v1/documents/{source_file_id}/metadata"
+def docbox_cloud_id() -> str:
+    return os.environ.get("DOCBOX_CLOUD_ID", "").strip()
+
+
+def docbox_target_folder() -> tuple[str, str]:
+    """Returns (folder_id, folder_path); exactly one of them is set."""
+    folder_id = os.environ.get("DOCBOX_TARGET_FOLDER_ID", "").strip()
+    folder_path = os.environ.get("DOCBOX_TARGET_FOLDER_PATH", "").strip()
+    if not folder_id and not folder_path:
+        raise ValueError("DOCBOX_TARGET_FOLDER_ID or DOCBOX_TARGET_FOLDER_PATH must be set")
+    return folder_id, folder_path
+
+
+def docbox_tag_map() -> dict[str, str]:
+    raw = os.environ.get("DOCBOX_TAG_MAP", "").strip()
+    if not raw:
+        return dict(DEFAULT_TAG_MAP)
+    mapping = json.loads(raw)
+    merged = dict(DEFAULT_TAG_MAP)
+    for field, tag in mapping.items():
+        if not tag:
+            merged.pop(field, None)
+        else:
+            merged[field] = str(tag)
+    return merged
 
 
 def max_document_text_chars() -> int:
