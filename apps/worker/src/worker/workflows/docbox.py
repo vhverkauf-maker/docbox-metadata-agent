@@ -1,31 +1,54 @@
-"""DOCBOX® REST API integration.
+"""DOCBOX® REST API activities.
 
-Documents are archived with ``POST /file-uploadV2``, which carries the file,
-the keywords and the metadata in one multipart call; the upload status is then
-polled via ``GET /check-archiving-status``. API contract: DOCBOX® 8.3
-(https://wiki.docbox.eu/media/wiki/api/version-8-3.html). The key arrives as
-the ``DOCBOX_API_KEY`` workspace secret and is attached per request; cloud
-instances additionally need the ``DOCBOX_CLOUD_ID`` header.
+API contract: DOCBOX® 8.3 (https://wiki.docbox.eu/media/wiki/api/version-8-3.html).
+New documents are found with ``GET /document/list`` filtered to documents that
+lack the processed tag, their text comes from ``GET /document/{id}/ocr-result``
+(DOCBOX does its own OCR) and metadata is written with ``POST
+/document/{id}/metadata`` plus ``POST /document/{id}/keywords``. The key
+arrives as the ``DOCBOX_API_KEY`` workspace secret and is attached per
+request; cloud instances additionally need the ``DOCBOX_CLOUD_ID`` header.
 """
 
-import base64
 import json
 from datetime import timedelta
+
+from typing import Any
 
 import mistralai.workflows as workflows
 from pydantic import BaseModel, ConfigDict
 
 from worker.workflows import config
-from worker.workflows.box_io import BoxFileContent
 from worker.workflows.metadata import DocumentMetadata
 
-DEFAULT_TAG_MAP = config.DEFAULT_TAG_MAP
-DATE_FIELDS = {"document_date", "due_date", "start_date", "end_date"}
-NUMBER_FIELDS = {"total_amount", "tax_rate_percent", "contract_amount"}
+
+class DocBoxDocument(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    id: str
+    name: str
 
 
-def metadata_entries(meta: DocumentMetadata) -> list[dict]:
-    """Build the DOCBOX metadata array: {tag, value} plus date type and format."""
+async def _request(method: str, path: str, *, params: dict | None = None, json_body: dict[str, str] | list[str] | None = None) -> "Any":
+    import httpx
+
+    headers = {"API-Key": config.docbox_api_key()}
+    cloud_id = config.docbox_cloud_id()
+    if cloud_id:
+        headers["Cloud-ID"] = cloud_id
+    try:
+        async with httpx.AsyncClient(base_url=config.docbox_base_url(), timeout=60) as client:
+            response = await client.request(method, path, headers=headers, params=params, json=json_body)
+    except httpx.RequestError:
+        raise workflows.WorkflowError("docbox_unavailable") from None
+    if response.status_code in {429, 502, 503, 504}:
+        raise workflows.WorkflowError(f"docbox_http_{response.status_code}")
+    if response.status_code >= 400:
+        raise workflows.WorkflowError(f"docbox_http_{response.status_code}", non_retryable=True)
+    return response
+
+
+def metadata_map(meta: DocumentMetadata) -> dict[str, str]:
+    """Build the tag -> value map for POST /document/{id}/metadata (string values)."""
     tag_map = config.docbox_tag_map()
     values: dict[str, object] = {
         "title": meta.title,
@@ -46,82 +69,62 @@ def metadata_entries(meta: DocumentMetadata) -> list[dict]:
         "contract_amount": meta.contract.contract_amount if meta.contract else None,
         "document_date": meta.document_date,
     }
-    entries: list[dict] = []
+    result: dict[str, str] = {}
     for field, tag in tag_map.items():
         value = values.get(field)
         if value in (None, "", []):
             continue
-        if field in DATE_FIELDS:
-            entries.append({"tag": tag, "value": str(value), "type": 3, "format": "yyyy-MM-dd"})
-        elif field in NUMBER_FIELDS:
-            entries.append({"tag": tag, "value": value})
-        else:
-            entries.append({"tag": tag, "value": str(value)})
-    return entries
-
-
-def _docbox_headers() -> dict[str, str]:
-    headers = {"API-Key": config.docbox_api_key()}
-    cloud_id = config.docbox_cloud_id()
-    if cloud_id:
-        headers["Cloud-ID"] = cloud_id
-    return headers
-
-
-def _target_folder() -> dict[str, str]:
-    folder_id, folder_path = config.docbox_target_folder()
-    if folder_id:
-        return {"target-folder-id": folder_id}
-    return {"target-folder-path": folder_path}
-
-
-def _is_terminal(status_body: dict, upload_id: str) -> str | None:
-    if upload_id in status_body.get("finished", []):
-        return "archived"
-    for entry in status_body.get("failed", []):
-        if entry.get("id") == upload_id:
-            return f"failed: {entry.get('error', 'unknown error')}"
-    return None
+        result[tag] = str(value)
+    return result
 
 
 @workflows.activity(
-    name="docbox-upload-document",
-    start_to_close_timeout=timedelta(seconds=150),
-    retry_policy_max_attempts=2,
+    name="docbox-list-new-documents",
+    start_to_close_timeout=timedelta(seconds=60),
+    retry_policy_max_attempts=3,
 )
-async def upload_to_docbox(file: BoxFileContent, metadata_json: str) -> str:
-    """Archive the file with its metadata and keywords; returns the final status."""
-    import asyncio
+async def list_new_documents() -> list[DocBoxDocument]:
+    response = await _request(
+        "GET",
+        "/document/list",
+        params={
+            "folder-id": config.docbox_source_folder_id(),
+            "excluded-matadata-keys": config.processed_tag(),
+        },
+    )
+    return [
+        DocBoxDocument(id=str(entry["id"]), name=str(entry.get("name", entry["id"])))
+        for entry in response.json().get("documents", [])
+    ]
 
-    import httpx
 
-    meta = DocumentMetadata.model_validate_json(metadata_json)
-    data = _target_folder() | {
-        "target-document-name": meta.source_file_name,
-        "metadata": json.dumps(metadata_entries(meta), ensure_ascii=False),
-    }
-    if meta.keywords:
-        data["keywords"] = ",".join(meta.keywords)
-    async with httpx.AsyncClient(base_url=config.docbox_base_url(), timeout=60) as client:
-        response = await client.post(
-            "/file-uploadV2",
-            headers=_docbox_headers(),
-            data=data,
-            files={"upload-data": (file.name, base64.b64decode(file.content_b64))},
-        )
-        if response.status_code not in (200, 202):
-            raise workflows.WorkflowError(f"docbox_upload_http_{response.status_code}", non_retryable=True)
-        upload_id = str(response.json()["uploadId"])
-        for _ in range(30):
-            await asyncio.sleep(2)
-            status = await client.get(
-                "/check-archiving-status", headers=_docbox_headers(), params={"uploadIds[]": upload_id}
-            )
-            if status.status_code >= 400:
-                raise workflows.WorkflowError(f"docbox_status_http_{status.status_code}", non_retryable=True)
-            terminal = _is_terminal(status.json(), upload_id)
-            if terminal is not None:
-                if terminal.startswith("failed"):
-                    raise workflows.WorkflowError("docbox_upload_failed", non_retryable=True)
-                return terminal
-    return "pending"
+@workflows.activity(
+    name="docbox-read-document-text",
+    start_to_close_timeout=timedelta(seconds=120),
+    retry_policy_max_attempts=3,
+)
+async def read_document_text(document_id: str) -> str:
+    response = await _request("GET", f"/document/{document_id}/ocr-result")
+    return response.text
+
+
+@workflows.activity(
+    name="docbox-write-metadata",
+    start_to_close_timeout=timedelta(seconds=60),
+    retry_policy_max_attempts=3,
+)
+async def write_document_metadata(document_id: str, meta: DocumentMetadata) -> None:
+    await _request(
+        "POST",
+        f"/document/{document_id}/metadata",
+        json_body=metadata_map(meta),
+    )
+
+
+@workflows.activity(
+    name="docbox-write-keywords",
+    start_to_close_timeout=timedelta(seconds=60),
+    retry_policy_max_attempts=3,
+)
+async def write_document_keywords(document_id: str, keywords: list[str]) -> None:
+    await _request("POST", f"/document/{document_id}/keywords", json_body=keywords)

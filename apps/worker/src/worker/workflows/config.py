@@ -1,7 +1,7 @@
 """Worker configuration read from the deployment environment.
 
 Names are declared in ``.env.example``. Credential values arrive as workspace-secret
-bindings (``BOX_ACCESS_TOKEN``, ``DOCBOX_API_KEY``); this module never logs them.
+bindings (``DOCBOX_API_KEY``); this module never logs them.
 """
 
 import json
@@ -28,41 +28,6 @@ DEFAULT_TAG_MAP: dict[str, str] = {
 }
 
 
-def box_access_token() -> str:
-    token = os.environ.get("BOX_ACCESS_TOKEN", "").strip()
-    if not token:
-        raise ValueError("BOX_ACCESS_TOKEN is not set")
-    return token
-
-
-def input_folder_id() -> str:
-    return os.environ.get("BOX_INPUT_FOLDER_ID", "").strip()
-
-
-def review_folder_id() -> str:
-    return os.environ.get("BOX_REVIEW_FOLDER_ID", "").strip()
-
-
-def done_folder_id() -> str:
-    return os.environ.get("BOX_DONE_FOLDER_ID", "").strip()
-
-
-def rejected_folder_id() -> str:
-    return os.environ.get("BOX_REJECTED_FOLDER_ID", "").strip()
-
-
-def extraction_model() -> str:
-    return os.environ.get("EXTRACTION_MODEL", "mistral-medium-latest").strip()
-
-
-def batch_max_documents() -> int:
-    raw = os.environ.get("BATCH_MAX_DOCUMENTS", "20").strip()
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return 20
-
-
 def docbox_api_key() -> str:
     key = os.environ.get("DOCBOX_API_KEY", "").strip()
     if not key:
@@ -81,13 +46,16 @@ def docbox_cloud_id() -> str:
     return os.environ.get("DOCBOX_CLOUD_ID", "").strip()
 
 
-def docbox_target_folder() -> tuple[str, str]:
-    """Returns (folder_id, folder_path); exactly one of them is set."""
-    folder_id = os.environ.get("DOCBOX_TARGET_FOLDER_ID", "").strip()
-    folder_path = os.environ.get("DOCBOX_TARGET_FOLDER_PATH", "").strip()
-    if not folder_id and not folder_path:
-        raise ValueError("DOCBOX_TARGET_FOLDER_ID or DOCBOX_TARGET_FOLDER_PATH must be set")
-    return folder_id, folder_path
+def docbox_source_folder_id() -> int:
+    raw = os.environ.get("DOCBOX_SOURCE_FOLDER_ID", "").strip()
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError("DOCBOX_SOURCE_FOLDER_ID must be set to the folder id of the source folder") from exc
+
+
+def processed_tag() -> str:
+    return os.environ.get("DOCBOX_PROCESSED_TAG", "Dokumenttyp").strip()
 
 
 def docbox_tag_map() -> dict[str, str]:
@@ -102,6 +70,18 @@ def docbox_tag_map() -> dict[str, str]:
         else:
             merged[field] = str(tag)
     return merged
+
+
+def extraction_model() -> str:
+    return os.environ.get("EXTRACTION_MODEL", "mistral-medium-latest").strip()
+
+
+def batch_max_documents() -> int:
+    raw = os.environ.get("BATCH_MAX_DOCUMENTS", "20").strip()
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 20
 
 
 def max_document_text_chars() -> int:
